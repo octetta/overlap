@@ -70,12 +70,16 @@ h1{font:700 30px/1 var(--display); letter-spacing:-.02em; margin:0}
 @media (prefers-reduced-motion:reduce){.live.on i{animation:none}}
 
 /* rows */
-#rows{list-style:none; margin:0; padding:0; display:grid; gap:10px}
+#rows{list-style:none; margin:0; padding:0; display:grid; gap:10px; position:relative}
 .row{
   background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:14px 16px 16px;
   display:grid; grid-template-columns:1fr auto; grid-template-areas:"who when" "track track"; gap:12px 16px; align-items:end;
 }
 .who{grid-area:who; min-width:0}
+.who,.when{-webkit-touch-callout:none; -webkit-user-select:none; user-select:none}
+.row[data-id]:not([data-home]) :is(.who,.when){cursor:grab}
+.row.lift{position:relative; z-index:5; border-color:var(--accent); box-shadow:0 14px 34px rgba(0,0,0,.28)}
+.row.lift, .row.lift *{cursor:grabbing !important}
 .name{font:600 19px/1.2 var(--display); letter-spacing:-.01em; display:flex; align-items:center; gap:8px; min-width:0}
 .name span.t{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .rm{
@@ -116,8 +120,10 @@ h1{font:700 30px/1 var(--display); letter-spacing:-.02em; margin:0}
 .empty{
   border:1.5px dashed var(--line); border-radius:16px; padding:22px 18px; text-align:center; color:var(--muted);
 }
-.empty p{margin:0 0 12px}
+.empty p{margin:0}
 
+.add{display:block; width:100%; margin-top:12px; padding:14px 16px; font-size:16px}
+@media (min-width:760px){.add{width:auto; min-width:220px; margin-left:auto; margin-right:auto}}
 .legend{display:flex; gap:14px; flex-wrap:wrap; margin:18px 2px 0; font-size:13px; color:var(--muted)}
 .legend span{display:inline-flex; align-items:center; gap:6px}
 .legend s{width:14px; height:14px; border-radius:4px; display:inline-block; text-decoration:none}
@@ -168,7 +174,6 @@ dialog::backdrop{background:rgba(8,12,28,.55)}
       <h1>Overlap</h1>
       <p class="tag">Drag any timeline to see the same moment in every city.</p>
     </div>
-    <button class="btn primary" id="openAdd" type="button">Add city</button>
   </header>
 
   <div class="daybar">
@@ -179,6 +184,7 @@ dialog::backdrop{background:rgba(8,12,28,.55)}
   </div>
 
   <ul id="rows"></ul>
+  <button class="btn primary add" id="openAdd" type="button">Add city</button>
 
   <div class="legend" aria-label="Timeline colors">
     <span><s style="background:var(--night)"></s>Night</span>
@@ -195,7 +201,7 @@ dialog::backdrop{background:rgba(8,12,28,.55)}
   </div>
 
   <footer>
-    Your cities are saved in this browser only. Share link sends your list to family so they can add it to theirs.
+    Press and hold a city, then drag to reorder. Your cities are saved in this browser only. Share link sends your list to family so they can add it to theirs.
     Daylight and twilight are calculated from each city’s coordinates. Cities come from Open-Meteo’s free geocoding database; time zones come from the IANA database built into your browser.
   </footer>
 </div>
@@ -215,6 +221,7 @@ dialog::backdrop{background:rgba(8,12,28,.55)}
 "use strict";
 
 /* ---------- storage ---------- */
+const HOME = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } })();
 const LS_KEY = "overlap.v1";
 const POPULAR = [
   ["New York","America/New_York","US",40.713,-74.006],["Los Angeles","America/Los_Angeles","US",34.052,-118.244],
@@ -227,7 +234,15 @@ const POPULAR = [
   ["Sydney","Australia/Sydney","AU",-33.869,151.209],["Auckland","Pacific/Auckland","NZ",-36.849,174.763]
 ].map(([name, tz, cc, lat, lon]) => ({ id: name + "|" + tz, name, tz, cc, region: "", lat, lon }));
 // Starter cities for a first visit. Everyone can remove them, and "Restore default cities" brings them back.
-const DEFAULT_CITIES = ["New York", "Los Angeles", "London", "Tokyo", "Sydney"].map(n => POPULAR.find(c => c.name === n));
+// A starter that shares your time zone is skipped, because the "Here" row already shows it.
+const DEFAULT_CITIES = [
+  ["Okinawa", "Asia/Tokyo", "JP", "Okinawa", 26.334, 127.806],
+  ["Tirana", "Europe/Tirane", "AL", "Tirana", 41.328, 19.819],
+  ["Knoxville", "America/New_York", "US", "Tennessee", 35.961, -83.921],
+  ["Alamogordo", "America/Denver", "US", "New Mexico", 32.900, -105.960],
+  ["Los Angeles", "America/Los_Angeles", "US", "California", 34.052, -118.244]
+].map(([name, tz, cc, region, lat, lon]) => ({ id: name + "|" + tz, name, tz, cc, region, lat, lon }));
+const starters = () => DEFAULT_CITIES.filter(c => c.tz !== HOME);
 let fresh = false;
 const prefers24 = (() => { try { const hc = new Intl.DateTimeFormat(undefined,{hour:"numeric"}).resolvedOptions().hourCycle; return hc === "h23" || hc === "h24"; } catch { return false; } })();
 const state = (() => {
@@ -236,14 +251,13 @@ const state = (() => {
     if (s && Array.isArray(s.cities)) return { cities: s.cities, h24: typeof s.h24 === "boolean" ? s.h24 : prefers24, home: s.home || null };
   } catch {}
   fresh = true;
-  return { cities: DEFAULT_CITIES.map(c => ({ ...c })), h24: prefers24, home: null };
+  return { cities: starters().map(c => ({ ...c })), h24: prefers24, home: null };
 })();
 const save = () => { try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch {} };
 // Cities saved by an earlier version have no coordinates: fill them in from the built-in list when we can.
-for (const c of state.cities) if (c.lat == null && !c.nc) { const k = POPULAR.find(x => x.id === c.id); if (k) { c.lat = k.lat; c.lon = k.lon; } }
+for (const c of state.cities) if (c.lat == null && !c.nc) { const k = POPULAR.find(x => x.id === c.id) || DEFAULT_CITIES.find(x => x.id === c.id); if (k) { c.lat = k.lat; c.lon = k.lon; } }
 
 /* ---------- time helpers ---------- */
-const HOME = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } })();
 const pad = n => String(n).padStart(2, "0");
 const cache = { dtf: new Map(), abbr: new Map(), date: new Map() };
 
@@ -415,6 +429,8 @@ function renderRows() {
   for (const c of entries()) {
     const li = document.createElement("li");
     li.className = "row";
+    li.dataset.id = c.id;
+    if (c.home) li.dataset.home = "1";
     let cells = "";
     for (let i = 0; i < 24; i++) {
       const p = parts(c.tz, S.winStart + i * 3600000);
@@ -450,11 +466,7 @@ function renderRows() {
   if (!state.cities.length) {
     const li = document.createElement("li");
     li.className = "empty";
-    li.innerHTML = `<p>Add a city to compare it with your own time.</p>`;
-    const b = document.createElement("button");
-    b.className = "btn primary"; b.type = "button"; b.textContent = "Add city";
-    b.addEventListener("click", openAdd);
-    li.appendChild(b);
+    li.innerHTML = `<p>Add a city below to compare it with your own time.</p>`;
     rowsEl.appendChild(li);
   }
   syncDayInput();
@@ -597,7 +609,7 @@ $("sortBtn").addEventListener("click", () => {
 
 $("resetBtn").addEventListener("click", () => {
   let n = 0;
-  for (const d of DEFAULT_CITIES) if (!state.cities.some(c => c.id === d.id)) { state.cities.push({ ...d }); n++; }
+  for (const d of starters()) if (!state.cities.some(c => c.id === d.id)) { state.cities.push({ ...d }); n++; }
   save(); renderRows();
   toast(n ? `Restored ${n} default ${n === 1 ? "city" : "cities"}` : "Default cities are already on the list");
 });
@@ -718,6 +730,90 @@ $("closeAdd").addEventListener("click", () => dlg.close());
 dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });
 q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(runSearch, 150); });
 q.addEventListener("keydown", e => { if (e.key === "Enter") { const first = results.querySelector(".item:not([disabled])"); if (first) { e.preventDefault(); first.click(); } } });
+
+/* ---------- drag to reorder ---------- */
+// Touch: press and hold a city's name or time, then drag. Mouse: just drag. No handles on screen.
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+let drag = null;
+
+function moveRow(li, sib, before) {
+  const t0 = sib.offsetTop;
+  rowsEl.insertBefore(li, before ? sib : sib.nextSibling);
+  const dy = t0 - sib.offsetTop;
+  if (dy && !reduceMotion) {
+    sib.style.transition = "none";
+    sib.style.transform = `translateY(${dy}px)`;
+    void sib.offsetHeight;
+    sib.style.transition = "transform .16s ease";
+    sib.style.transform = "";
+  }
+}
+function dragLayout() {
+  const li = drag.li, top = drag.y - rowsEl.getBoundingClientRect().top - drag.grab, centre = top + drag.h / 2;
+  let prev = li.previousElementSibling, next = li.nextElementSibling;
+  while (prev && !prev.dataset.home && centre < prev.offsetTop + prev.offsetHeight / 2) { moveRow(li, prev, true); prev = li.previousElementSibling; }
+  while (next && next.dataset.id && centre > next.offsetTop + next.offsetHeight / 2) { moveRow(li, next, false); next = li.nextElementSibling; }
+  li.style.transform = `translateY(${top - li.offsetTop}px) scale(1.015)`;
+}
+function dragTick() {
+  if (!drag || !drag.active) return;
+  const edge = 90, vh = window.innerHeight;
+  let v = 0;
+  if (drag.y < edge) v = -Math.min(18, Math.ceil((edge - drag.y) / 5));
+  else if (drag.y > vh - edge) v = Math.min(18, Math.ceil((drag.y - (vh - edge)) / 5));
+  if (v) { window.scrollBy(0, v); dragLayout(); }
+  drag.raf = requestAnimationFrame(dragTick);
+}
+function dragBegin() {
+  if (!drag || drag.active) return;
+  clearTimeout(drag.timer);
+  const li = drag.li;
+  drag.active = true;
+  drag.grab = drag.y - rowsEl.getBoundingClientRect().top - li.offsetTop;
+  drag.h = li.offsetHeight;
+  li.classList.add("lift");
+  li.style.transition = "none";
+  try { li.setPointerCapture(drag.id); } catch {}
+  try { getSelection().removeAllRanges(); } catch {}
+  dragLayout();
+  drag.raf = requestAnimationFrame(dragTick);
+}
+function dragEnd() {
+  const d = drag;
+  if (!d) return;
+  drag = null;
+  clearTimeout(d.timer);
+  cancelAnimationFrame(d.raf);
+  if (!d.active) return;
+  d.li.classList.remove("lift");
+  d.li.style.transition = reduceMotion ? "none" : "transform .16s ease";
+  d.li.style.transform = "";
+  const order = [...rowsEl.querySelectorAll(".row[data-id]:not([data-home])")].map(x => x.dataset.id);
+  const byId = new Map(state.cities.map(c => [c.id, c]));
+  const next = order.map(id => byId.get(id)).filter(Boolean);
+  if (next.length === state.cities.length) { state.cities = next; save(); }
+}
+rowsEl.addEventListener("pointerdown", e => {
+  if (drag || (e.pointerType === "mouse" && e.button !== 0)) return;
+  const zone = e.target.closest(".who, .when");
+  if (!zone || e.target.closest(".rm")) return;
+  const li = zone.closest(".row");
+  if (!li || li.dataset.home || !li.dataset.id) return;
+  drag = { li, id: e.pointerId, type: e.pointerType, sx: e.clientX, sy: e.clientY, y: e.clientY, active: false, timer: 0, raf: 0 };
+  if (e.pointerType !== "mouse") drag.timer = setTimeout(dragBegin, 300);
+});
+window.addEventListener("pointermove", e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  drag.y = e.clientY;
+  if (drag.active) { dragLayout(); return; }
+  const moved = Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy);
+  if (drag.type === "mouse") { if (moved > 5) dragBegin(); }
+  else if (moved > 10) { clearTimeout(drag.timer); drag = null; } // the finger is scrolling, not dragging
+});
+window.addEventListener("pointerup", e => { if (drag && e.pointerId === drag.id) dragEnd(); });
+window.addEventListener("pointercancel", e => { if (drag && e.pointerId === drag.id) dragEnd(); });
+document.addEventListener("touchmove", e => { if (drag && drag.active) e.preventDefault(); }, { passive: false });
+rowsEl.addEventListener("contextmenu", e => { if (e.target.closest(".who, .when")) e.preventDefault(); });
 
 /* ---------- go ---------- */
 importFromHash();
